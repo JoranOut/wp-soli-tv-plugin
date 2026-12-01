@@ -13,9 +13,10 @@ test.describe( 'Plugin activation', () => {
 		await page.goto( '/wp-admin/plugins.php' );
 
 		// data-slug is only set for wp.org-hosted plugins; data-plugin is the
-		// plugin file path and is always present.
+		// plugin file path and is always present. An available update adds a
+		// second row with the same attribute.
 		const row = page.locator(
-			'tr[data-plugin="wp-soli-tv-plugin/soli-tv-plugin.php"]'
+			'tr[data-plugin="wp-soli-tv-plugin/soli-tv-plugin.php"]:not(.plugin-update-tr)'
 		);
 		await expect( row ).toBeVisible();
 
