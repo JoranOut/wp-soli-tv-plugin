@@ -10,8 +10,5 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
-  "devDependencies": {
-    "@wordpress/scripts": "^37.0.0"
-  }
+  "license": "ISC"
 }
