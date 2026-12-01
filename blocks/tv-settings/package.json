@@ -11,9 +11,6 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "devDependencies": {
-    "@wordpress/scripts": "^37.0.0"
-  },
   "dependencies": {
     "qrcode-generator": "^2.0.4"
   }
