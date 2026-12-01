@@ -51,8 +51,6 @@ add_action('init', function () {
 
   include_once 'updater.php';
 
-  if (!defined('WP_GITHUB_FORCE_UPDATE')) define('WP_GITHUB_FORCE_UPDATE', true);
-
   if (is_admin()) { // note the use of is_admin() to double check that this is happening in the admin
 
     $config = array(
