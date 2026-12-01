@@ -323,6 +323,152 @@ test.describe( 'the screen at /tv/', () => {
 		expect( box.x ).toBeGreaterThan( title.x + title.width );
 	} );
 
+	test( 'draws the QR itself, with no request leaving the site', async ( {
+		page,
+		baseURL,
+	} ) => {
+		seedMessage( 'qr-local', { _soli_tv_link: 'https://soli.nl/agenda/' } );
+
+		// The QR used to be an <img> from quickchart.io: every link, the
+		// screen's address and the referrer went to that service, and the QR
+		// vanished whenever the hall was offline.
+		const origin = new URL( baseURL ).origin;
+		const offSite = [];
+		page.on( 'request', ( request ) => {
+			const url = request.url();
+			if ( ! url.startsWith( 'data:' ) && ! url.startsWith( origin ) ) {
+				offSite.push( url );
+			}
+		} );
+
+		await page.goto( '/tv/', { waitUntil: 'load' } );
+
+		const image = page
+			.locator( '.soli-tv-block-single-slide.message' )
+			.filter( {
+				has: page.locator( '.soli-tv-slide__title', {
+					hasText: MARKER + ' qr-local',
+				} ),
+			} )
+			.first()
+			.locator( '.qr-wrapper img' );
+
+		await expect( image ).toHaveAttribute( 'src', /^data:image\/svg\+xml/ );
+
+		const svg = decodeURIComponent(
+			( await image.getAttribute( 'src' ) ).split( ',' )[ 1 ]
+		);
+		expect( svg ).toContain( '<svg' );
+		expect( svg ).toContain( '<path' );
+
+		expect( offSite ).toEqual( [] );
+	} );
+
+	test( 'drops a QR link that is not http or https', async ( { request } ) => {
+		// Written straight to meta, past the schema, the way a value stored
+		// before the schema tightened would be.
+		seedMessage( 'tel-link', { _soli_tv_link: 'tel:+31612345678' } );
+		seedMessage( 'https-link', { _soli_tv_link: 'https://soli.nl/' } );
+
+		const { data } = await payload( request );
+		const tel = data.slides.find(
+			( s ) => s.title === MARKER + ' tel-link'
+		);
+		const https = data.slides.find(
+			( s ) => s.title === MARKER + ' https-link'
+		);
+
+		expect( tel.link ).toBe( '' );
+		expect( https.link ).toBe( 'https://soli.nl/' );
+	} );
+
+	test( 'is not reachable through ?soli_tv=1 on another URL', async ( {
+		request,
+	} ) => {
+		for ( const url of [ '/?soli_tv=1', '/sample-page/?soli_tv=1' ] ) {
+			const response = await request.get( url );
+			expect( await response.text(), url ).not.toContain(
+				'soli-tv-payload'
+			);
+		}
+	} );
+
+	test( 'reuses the payload briefly and rebuilds it after a save', async ( {
+		request,
+	} ) => {
+		// Several wp eval round trips.
+		test.slow();
+
+		const id = seedMessage( 'cached' );
+		await payload( request );
+
+		const cached = wpEvalJson(
+			"echo wp_json_encode( get_transient( 'soli_tv_kiosk_payload' ) !== false );"
+		);
+		expect( cached ).toBe( true );
+
+		// An editor's change shows on the next poll, not a minute later.
+		wpEval(
+			"wp_update_post( array( 'ID' => " +
+				id +
+				", 'post_title' => '" +
+				MARKER +
+				" cached-renamed' ) );"
+		);
+
+		const { data } = await payload( request );
+		expect( titles( data ) ).toContain( MARKER + ' cached-renamed' );
+		expect( titles( data ) ).not.toContain( MARKER + ' cached' );
+	} );
+
+	test( 'shows no events when event_dates has no status column', async ( {
+		request,
+	} ) => {
+		// Several wp eval round trips.
+		test.slow();
+
+		const created = wpEvalJson(
+			'global $wpdb; $t = $wpdb->prefix . "event_dates";' +
+				' $exists = $wpdb->get_var( $wpdb->prepare( "SHOW TABLES LIKE %s", $t ) ) === $t;' +
+				' if ( ! $exists ) {' +
+				'   $wpdb->query( "CREATE TABLE {$t} ( id bigint(20) NOT NULL AUTO_INCREMENT,' +
+				'     post_id bigint(20) NOT NULL, start_date datetime NOT NULL, end_date datetime NOT NULL,' +
+				'     rooms text NULL, is_concert tinyint(1) NOT NULL DEFAULT 0, PRIMARY KEY (id) )" );' +
+				' }' +
+				' echo wp_json_encode( ! $exists );'
+		);
+
+		test.skip(
+			! created,
+			'event_dates already exists here, with the event plugin schema'
+		);
+
+		try {
+			wpEval(
+				'global $wpdb;' +
+					" $post = wp_insert_post( array( 'post_type' => 'post'," +
+					" 'post_status' => 'publish', 'post_title' => '" + MARKER + " no-status' ) );" +
+					' $wpdb->insert( $wpdb->prefix . "event_dates", array(' +
+					"   'post_id' => $post," +
+					"   'start_date' => gmdate( 'Y-m-d H:i:s', strtotime( '+3 days' ) )," +
+					"   'end_date' => gmdate( 'Y-m-d H:i:s', strtotime( '+3 days' ) + 7200 )," +
+					"   'is_concert' => 1 ) );"
+			);
+
+			// Without the column nothing says which dates are public, and the
+			// screen hangs in a public hall.
+			const { data } = await payload( request );
+			expect( titles( data ) ).not.toContain( MARKER + ' no-status' );
+		} finally {
+			wpEval(
+				'global $wpdb; $wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}event_dates" );' +
+					" $q = get_posts( array( 'post_type' => 'post', 'post_status' => 'any'," +
+					" 'title' => '" + MARKER + " no-status', 'posts_per_page' => -1 ) );" +
+					' foreach ( $q as $p ) { wp_delete_post( $p->ID, true ); }'
+			);
+		}
+	} );
+
 	test( 'renders the slides in a browser without console errors', async ( {
 		page,
 	} ) => {

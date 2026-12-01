@@ -1,6 +1,6 @@
 const { test, expect } = require( '@playwright/test' );
 
-const { wpEval, wpEvalJson } = require( './helpers' );
+const { restUrl, wpEval, wpEvalJson } = require( './helpers' );
 
 /**
  * Covers the soli_tv_message post type and its registered meta.
@@ -179,6 +179,69 @@ test.describe( 'the soli_tv_message post type', () => {
 		// unchecked. The pattern is what closes that off while still allowing
 		// a blank window.
 		expect( response.status ).toBe( 400 );
+	} );
+
+	test( 'accepts only http and https as the QR link', async () => {
+		// Several wp eval round trips.
+		test.slow();
+
+		// `format: uri` alone lets these through, and each would put a phone in
+		// the hall into another app.
+		for ( const link of [
+			'tel:+31612345678',
+			'sms:+31612345678',
+			'mailto:bestuur@soli.nl',
+			'javascript:alert(1)',
+		] ) {
+			const response = createMessage( {
+				title: 'bad-link',
+				meta: { _soli_tv_link: link },
+			} );
+
+			expect( response.status, link ).toBe( 400 );
+		}
+
+		const ok = createMessage( {
+			title: 'http-link',
+			meta: { _soli_tv_link: 'http://soli.nl/' },
+		} );
+		expect( ok.status ).toBe( 201 );
+	} );
+
+	test( 'refuses anonymous reads of messages over REST', async ( {
+		request,
+	} ) => {
+		const created = createMessage( {
+			title: 'switched-off-secret',
+			meta: { _soli_tv_disabled: true },
+		} );
+		expect( created.status ).toBe( 201 );
+
+		// Over HTTP, without a nonce, so WordPress treats the caller as
+		// anonymous whatever cookie the context carries.
+		const list = await request.get(
+			restUrl( '/wp/v2/soli_tv_message' )
+		);
+		expect( list.status() ).toBe( 401 );
+		expect( await list.text() ).not.toContain( 'switched-off-secret' );
+
+		const single = await request.get(
+			restUrl( '/wp/v2/soli_tv_message/' + created.data.id )
+		);
+		expect( single.status() ).toBe( 401 );
+		expect( await single.text() ).not.toContain( 'switched-off-secret' );
+
+		// An editor still reads them: that is what the editor and the
+		// Instellingen screen run on.
+		const asEditor = wpEvalJson(
+			"$r = new WP_REST_Request( 'GET', '/wp/v2/soli_tv_message/" +
+				created.data.id +
+				"' );" +
+				" $r->set_query_params( array( 'context' => 'edit' ) );" +
+				' $res = rest_do_request( $r );' +
+				" echo wp_json_encode( array( 'status' => $res->get_status() ) );"
+		);
+		expect( asEditor.status ).toBe( 200 );
 	} );
 
 	test( 'refuses an anonymous create', async () => {

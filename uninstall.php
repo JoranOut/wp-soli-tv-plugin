@@ -39,6 +39,7 @@ $wpdb->query( 'DROP TABLE IF EXISTS ' . $wpdb->prefix . 'tv_message' );
 delete_option( 'soli_tv_db_version' );
 delete_option( 'soli_tv_settings' );
 delete_option( 'soli_tv_rewrite_version' );
+delete_transient( 'soli_tv_kiosk_payload' );
 
 // Per-item state on the posts themselves. Deleting the posts is the user's
 // call; these keys are this plugin's and go with it.

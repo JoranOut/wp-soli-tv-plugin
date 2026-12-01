@@ -36,10 +36,13 @@ test.describe( 'Plugin activation', () => {
 	} ) => {
 		// Replaces the old "creates the tv_message table" assertion: messages
 		// are posts now, and a type that failed to register answers 404 here.
+		// Reads are for editors, and this request carries no nonce, so a
+		// registered type answers 401.
 		const response = await page.request.get(
 			'/?rest_route=/wp/v2/soli_tv_message'
 		);
-		expect( response.status() ).toBe( 200 );
+		expect( response.status() ).toBe( 401 );
+		expect( ( await response.json() ).code ).not.toBe( 'rest_no_route' );
 	} );
 
 	test( 'serves the screen at /tv/', async ( { page } ) => {
