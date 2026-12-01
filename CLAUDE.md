@@ -616,8 +616,9 @@ Follows the standard Soli flow in the root `CLAUDE.md`. Version lives in four pl
 3. `README.md` — `~Current Version: x.y.z~`
 4. `package.json`
 
-`publish.js` reads the plugin name from `README.md` and the exclusion list from `.zipignore`. The
-built `build/` directory must exist before packaging, so `npm run publish` builds first.
+`publish.js` reads the plugin name from `README.md` and ships only the files and folders in its
+`REQUIRED` and `OPTIONAL` lists; add new runtime files there. It fails when a required entry is
+missing, so `npm run publish` builds first.
 
 ## Known gaps
 
