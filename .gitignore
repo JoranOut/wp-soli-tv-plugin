@@ -325,3 +325,4 @@ playwright-report/
 
 # Local-only wp-env overrides (see .wp-env.override.json.example)
 .wp-env.override.json
+/*.zip
