@@ -75,7 +75,7 @@ Registered in `lib/post_type.php`. Everything reads it: the screen at `/tv/`, th
 | `_soli_tv_fit` | string | enum `cover`/`contain`, default `cover` |
 | `_soli_tv_start` | string | `pattern` (empty, or `YYYY-MM-DDTHH:mm(:ss)`), default `''` |
 | `_soli_tv_end` | string | same pattern, default `''` |
-| `_soli_tv_link` | string | `format: uri`, default `''` |
+| `_soli_tv_link` | string | `format: uri` plus `pattern` `^$\|^https?://`, default `''` |
 | `_soli_tv_disabled` | boolean | default `false`, registered on `soli_tv_message` **and** `soli_event` |
 
 Four things about this are not obvious, each measured and each covered by `e2e/post-type.spec.js`:
@@ -86,8 +86,10 @@ every save, so a message that left a bound blank could not be saved at all — t
 answered 400 and no field in the panel could be edited. A pattern accepts `''`, accepts both
 precisions (the editor emits minutes, the migration writes seconds) and still rejects garbage.
 Declaring `default => ''` alongside it is what makes a blank bound read back as `''` rather than
-`null`, which the schema would refuse on the next save. `format: uri` does accept `''`, so the
-link needs no pattern.
+`null`, which the schema would refuse on the next save. The link carries a pattern for a different
+reason: `format: uri` accepts `tel:`, `sms:` and `mailto:`, and the QR may only point at a web page.
+The screen drops any other scheme again at render time (`soli_tv_qr_link()`), for values stored
+before the pattern existed.
 
 **`custom-fields` is required in `supports`.** `WP_REST_Posts_Controller` only adds the `meta`
 field to a post type that declares it. Without it the response carries no `meta` key at all —
@@ -154,8 +156,10 @@ versions. Reproduce a fresh user with
 `lib/kiosk.php`, rendered by `blocks/tv-settings/src/kiosk.js`. Step 7 of
 `PLAN-cpt-and-kiosk-route.md`.
 
-**The URL is always `/tv/`.** `/tv` answers 301 to it. The `soli_tv` query var exists only as the
-rewrite target and is not a second address.
+**The URL is always `/tv/`.** `/tv` answers 301 to it. The `soli_tv` query var is not registered
+as public, so `/?soli_tv=1` renders nothing special. WordPress drops a non-public var from a rewrite
+match, which is why `soli_tv_mark_kiosk_request()` sets it on `parse_request` when the matched query
+is the rule's own target.
 
 That requires pretty permalinks: with the plain structure `/tv/` 404s **at Apache**, before
 WordPress runs, so `.wp-env.json` now sets `/%postname%/` on start in both environments. Nothing
@@ -164,6 +168,12 @@ in the plugin can work around it — the request never reaches PHP.
 A rule added on `init` does nothing until the rules are rebuilt, and an activation hook does not
 fire on a plugin update, so `soli_tv_rewrite_version` is stored and one flush happens when it
 changes. Bump it whenever the rule changes.
+
+**The payload is cached for 60 seconds** in a transient (`soli_tv_kiosk_payload`). Saving or
+deleting a post, a `_soli_tv_*` meta write and a change to `soli_tv_settings` flush it, so an editor
+sees a change on the next poll. Event dates are written by the event plugin without a hook, so for
+those the lifetime is the bound. The transient lives in the database, so it does not keep the screen
+up while WordPress is down; it only stops anonymous traffic from rebuilding the payload per hit.
 
 ### What the document is, and is not
 
@@ -297,6 +307,11 @@ with titles long enough to wrap every row before trusting a change here.
 
 ### The QR card
 
+The QR is generated in the browser by `qrcode-generator` (`src/utils/qr-code.js`) and set as an
+SVG data URL on the `<img>`. It used to be an image from `quickchart.io`, which sent every link,
+the screen's address and the referrer to that service, let it decide what the hall scans, and lost
+the QR whenever the hall was offline. `e2e/kiosk.spec.js` fails on any request that leaves the site.
+
 A message with a link shows a QR bottom right, on a cream card with a gold
 outline, opposite the text column. The card is what makes it scannable: a QR
 needs a quiet zone and hard contrast, and the photo behind it is whatever the
@@ -429,8 +444,9 @@ is the rule the event plugin's own iCal feed applies, and it is stricter than it
 REST endpoint, which widens what an editor sees: the `Instellingen` list is read
 by editors, so a post with no public date among its rows is marked rather than
 hidden. The `status` column is checked with `SHOW COLUMNS` before it is used,
-because an unknown column fails the whole query and would empty the agenda
-instead of narrowing it.
+and when it is missing the screen shows no events: without it nothing says
+which dates are public. Dropping the clause instead, which it did first, showed
+every upcoming date.
 
 One mismatch is left: the endpoint filters on `end_date >= now` and
 `soli_tv_kiosk_events()` on `start_date >= now`, so an event that has already
@@ -486,6 +502,12 @@ the guard: disabling it wrote `_soli_tv_disabled` against a deleted event id, wh
 following proof.
 
 ## REST
+
+`wp/v2/soli_tv_message` refuses reads to anyone without `edit_posts`
+(`Message_REST_Controller` in `lib/post_type.php`), as core does for `wp_block`. Without it an
+anonymous caller read every published message, switched off or out of its window, with all its
+meta. Note that cookie auth without an `X-WP-Nonce` counts as anonymous, so a test reading this
+route over HTTP gets 401 even with a logged-in storage state.
 
 There is no plugin-owned REST namespace. `soli_tv/v1` was removed with the block: the admin
 surfaces use `wp/v2/soli_tv_message` and `wp/v2/settings`, and the screen is served HTML with its
@@ -621,9 +643,9 @@ built `build/` directory must exist before packaging, so `npm run publish` build
 
 ## Known gaps
 
-- The screen re-reads `/tv/` every five minutes and rebuilds the payload each time. Step 8 of
-  `PLAN-cpt-and-kiosk-route.md` caches the document, which also keeps the screen working while
-  WordPress is slow or down.
+- The screen depends on WordPress answering `/tv/`. The 60-second payload cache does not keep it
+  working while WordPress is down; that needs a static file served without PHP (step 8 of
+  `PLAN-cpt-and-kiosk-route.md`).
 - An event's on/off switch is post meta, so it covers every date row of that event. The old block
   could disable one date and not another.
 - `blocks/tv-settings` is a directory name that no longer describes its contents.

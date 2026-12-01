@@ -39,6 +39,45 @@ const FITS = array('cover', 'contain');
  */
 const WINDOW_PATTERN = '^$|^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?$';
 
+/**
+ * Accepted shape of a QR link: empty, or http(s). `format: uri` alone lets
+ * `tel:`, `sms:` and `mailto:` through.
+ */
+const LINK_PATTERN = '^$|^https?://';
+
+/**
+ * REST reads of messages are for editors only, as core does for `wp_block`.
+ *
+ * The type is not public, but the default controller still served every
+ * published message, switched off or out of its window, with all its meta to
+ * anonymous callers.
+ */
+class Message_REST_Controller extends \WP_REST_Posts_Controller {
+    public function get_items_permissions_check($request) {
+        if (!current_user_can('edit_posts')) {
+            return soli_tv_rest_read_forbidden();
+        }
+
+        return parent::get_items_permissions_check($request);
+    }
+
+    public function get_item_permissions_check($request) {
+        if (!current_user_can('edit_posts')) {
+            return soli_tv_rest_read_forbidden();
+        }
+
+        return parent::get_item_permissions_check($request);
+    }
+}
+
+function soli_tv_rest_read_forbidden() {
+    return new \WP_Error(
+        'rest_forbidden',
+        __('Sorry, you are not allowed to view tv messages.', 'soli-tv'),
+        array('status' => rest_authorization_required_code())
+    );
+}
+
 add_action('init', 'Soli\TV\soli_tv_register_post_type', 5);
 add_action('init', 'Soli\TV\soli_tv_register_meta', 6);
 
@@ -91,6 +130,7 @@ function soli_tv_register_post_type() {
         ),
         'show_in_rest' => true,
         'rest_base'    => 'soli_tv_message',
+        'rest_controller_class' => 'Soli\\TV\\Message_REST_Controller',
         'capability_type' => 'post',
         'map_meta_cap' => true,
     ));
@@ -128,10 +168,11 @@ function soli_tv_register_meta() {
         ),
         '_soli_tv_link' => array(
             'type'    => 'string',
-            // `format: uri` does accept an empty string, so unlike the window
-            // bounds this one needs no pattern and can carry a default.
+            // Both the format and the pattern accept an empty string, so this
+            // one can carry a default.
             'default' => '',
             'format'  => 'uri',
+            'pattern' => LINK_PATTERN,
             'description' => __('URL encoded into the slide QR code', 'soli-tv'),
         ),
     );

@@ -4,6 +4,7 @@ import { RawHTML } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
 import { imageUrl as slideImageUrl } from '../utils/slide-image';
 import { splitTitle } from '../utils/split-title';
+import { qrDataUrl } from '../utils/qr-code';
 
 /**
  * A message slide.
@@ -26,12 +27,7 @@ export default function SingleTVSlide( { slide, isActive } ) {
 	);
 
 	const qrSrc = useMemo(
-		() =>
-			slide.link
-				? `https://quickchart.io/qr?text=${ encodeURIComponent(
-						slide.link
-				  ) }`
-				: null,
+		() => ( slide.link ? qrDataUrl( slide.link ) : null ),
 		[ slide.link ]
 	);
 
@@ -87,7 +83,7 @@ export default function SingleTVSlide( { slide, isActive } ) {
 				</div>
 			) }
 
-			{ slide.link && (
+			{ qrSrc && (
 				// Its own card rather than a floating image: a QR needs a quiet
 				// zone and hard contrast to scan, and the photo behind it is
 				// whatever the message happens to carry. The size lives on the
@@ -97,7 +93,6 @@ export default function SingleTVSlide( { slide, isActive } ) {
 					<img
 						src={ qrSrc }
 						alt={ __( 'QR code', 'soli-tv' ) }
-						loading="lazy"
 					/>
 					<p>{ __( 'Scan de QR!', 'soli-tv' ) }</p>
 				</div>

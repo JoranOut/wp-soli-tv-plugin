@@ -16,8 +16,8 @@ if (!defined('ABSPATH')) exit;
  * The URL is always `/tv/`. That needs pretty permalinks: with the plain
  * structure the path 404s at Apache before WordPress runs, which is why
  * `.wp-env.json` sets a permalink structure on start. The `soli_tv` query var
- * exists only as what the rewrite rule maps onto - it is not a second public
- * address for the screen.
+ * is not registered as public, so `?soli_tv=1` on another URL does nothing; it
+ * is set only when the request matched the `/tv/` rule.
  *
  * The slides are printed into the document as one JSON payload rather than
  * fetched. The screen then paints on first load without waiting on REST, and
@@ -46,9 +46,23 @@ const KIOSK_REWRITE_VERSION = '1';
  */
 const KIOSK_EVENT_LIMIT = 8;
 
+/** How long a built payload is reused, in seconds. */
+const KIOSK_CACHE_TTL = 60;
+
+const KIOSK_CACHE_KEY = 'soli_tv_kiosk_payload';
+
 add_action('init', 'Soli\TV\soli_tv_add_kiosk_route', 8);
-add_filter('query_vars', 'Soli\TV\soli_tv_register_kiosk_query_var');
+add_action('parse_request', 'Soli\TV\soli_tv_mark_kiosk_request');
 add_action('template_redirect', 'Soli\TV\soli_tv_maybe_render_kiosk');
+
+add_action('save_post', 'Soli\TV\soli_tv_flush_kiosk_cache');
+add_action('deleted_post', 'Soli\TV\soli_tv_flush_kiosk_cache');
+add_action('add_option_' . SETTINGS_OPTION, 'Soli\TV\soli_tv_flush_kiosk_cache');
+add_action('update_option_' . SETTINGS_OPTION, 'Soli\TV\soli_tv_flush_kiosk_cache');
+add_action('delete_option_' . SETTINGS_OPTION, 'Soli\TV\soli_tv_flush_kiosk_cache');
+foreach (array('added_post_meta', 'updated_post_meta', 'deleted_post_meta') as $soli_tv_meta_hook) {
+    add_action($soli_tv_meta_hook, 'Soli\TV\soli_tv_flush_kiosk_cache_on_meta', 10, 3);
+}
 
 function soli_tv_add_kiosk_route() {
     add_rewrite_rule('^' . KIOSK_PATH . '/?$', 'index.php?' . KIOSK_QUERY_VAR . '=1', 'top');
@@ -62,10 +76,24 @@ function soli_tv_add_kiosk_route() {
     }
 }
 
-function soli_tv_register_kiosk_query_var($vars) {
-    $vars[] = KIOSK_QUERY_VAR;
+/**
+ * WordPress drops a non-public var from a rewrite match, so the rule's target
+ * is set here, and only for a request that matched the rule.
+ */
+function soli_tv_mark_kiosk_request($wp) {
+    if ($wp->matched_query === KIOSK_QUERY_VAR . '=1') {
+        $wp->query_vars[KIOSK_QUERY_VAR] = 1;
+    }
+}
 
-    return $vars;
+function soli_tv_flush_kiosk_cache() {
+    delete_transient(KIOSK_CACHE_KEY);
+}
+
+function soli_tv_flush_kiosk_cache_on_meta($meta_id, $object_id, $meta_key) {
+    if (is_string($meta_key) && strpos($meta_key, '_soli_tv_') === 0) {
+        soli_tv_flush_kiosk_cache();
+    }
 }
 
 function soli_tv_maybe_render_kiosk() {
@@ -88,7 +116,7 @@ function soli_tv_kiosk_document() {
     $dir = SOLI_TV__PLUGIN_DIR_PATH . 'blocks/tv-settings/build/';
     $url = SOLI_TV__PLUGIN_DIR_URL . 'blocks/tv-settings/build/';
 
-    $payload = soli_tv_kiosk_payload();
+    $payload = soli_tv_cached_kiosk_payload();
 
     $asset = file_exists($dir . 'kiosk.asset.php')
         ? include $dir . 'kiosk.asset.php'
@@ -159,6 +187,25 @@ html, body { margin: 0; padding: 0; overflow: hidden; background: #fff; cursor: 
 </html>
 <?php
     return ob_get_clean();
+}
+
+/**
+ * The payload, reused for `KIOSK_CACHE_TTL` seconds.
+ *
+ * Saves flush it, but event dates are written by the event plugin without a
+ * hook, so the short lifetime is what bounds how stale the agenda can be.
+ */
+function soli_tv_cached_kiosk_payload() {
+    $payload = get_transient(KIOSK_CACHE_KEY);
+
+    if (is_array($payload)) {
+        return $payload;
+    }
+
+    $payload = soli_tv_kiosk_payload();
+    set_transient(KIOSK_CACHE_KEY, $payload, KIOSK_CACHE_TTL);
+
+    return $payload;
 }
 
 /**
@@ -268,11 +315,22 @@ function soli_tv_kiosk_messages() {
             'imgUrl'     => $image_id ? wp_get_attachment_image_url($image_id, 'full') : null,
             'startDate'  => get_post_meta($post->ID, '_soli_tv_start', true),
             'endDate'    => get_post_meta($post->ID, '_soli_tv_end', true),
-            'link'       => get_post_meta($post->ID, '_soli_tv_link', true),
+            'link'       => soli_tv_qr_link(get_post_meta($post->ID, '_soli_tv_link', true)),
         );
     }
 
     return $slides;
+}
+
+/** The link as an http(s) URL, or '' for anything else stored before the schema said so. */
+function soli_tv_qr_link($link) {
+    $link = trim((string) $link);
+
+    if (!preg_match('#^https?://#i', $link)) {
+        return '';
+    }
+
+    return esc_url_raw($link, array('http', 'https'));
 }
 
 /**
@@ -341,14 +399,16 @@ function soli_tv_kiosk_events($settings) {
     // own iCal feed, and stricter than its REST endpoint, which widens what an
     // editor sees.
     //
-    // The column is checked rather than assumed: an unknown column fails the
-    // whole query, which would empty the agenda instead of narrowing it.
+    // Without a status column nothing says which dates are public, so the
+    // screen shows none rather than all of them.
     $has_status = (bool) $wpdb->get_var($wpdb->prepare(
         "SHOW COLUMNS FROM {$table} LIKE %s",
         'status'
     ));
 
-    $status_where = $has_status ? "AND d.status = 'PUBLIC'" : '';
+    if (!$has_status) {
+        return array();
+    }
 
     $rows = $wpdb->get_results($wpdb->prepare(
         "SELECT d.id, d.post_id, d.start_date, d.end_date, d.rooms, d.is_concert{$location_select}
@@ -356,7 +416,7 @@ function soli_tv_kiosk_events($settings) {
          INNER JOIN {$wpdb->posts} p ON p.ID = d.post_id
          {$location_join}
          WHERE p.post_status = 'publish'
-           {$status_where}
+           AND d.status = 'PUBLIC'
            AND d.start_date >= %s
          ORDER BY d.start_date ASC
          LIMIT %d",
