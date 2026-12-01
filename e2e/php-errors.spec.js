@@ -99,7 +99,9 @@ test.describe( 'renders without PHP diagnostics', () => {
 	test( 'on the plugins screen', async ( { page } ) => {
 		await page.goto( '/wp-admin/plugins.php' );
 		await expect(
-			page.locator( 'tr[data-plugin="wp-soli-tv-plugin/soli-tv-plugin.php"]' )
+			page.locator(
+				'tr[data-plugin="wp-soli-tv-plugin/soli-tv-plugin.php"]:not(.plugin-update-tr)'
+			)
 		).toBeVisible();
 		await expectNoPhpDiagnostics( page );
 	} );
