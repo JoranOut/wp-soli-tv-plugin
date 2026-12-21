@@ -50,6 +50,7 @@ foreach ( array(
 	'_soli_tv_end',
 	'_soli_tv_link',
 	'_soli_tv_disabled',
+	'_soli_tv_override',
 	'_soli_tv_migrated_from',
 ) as $soli_tv_meta_key ) {
 	delete_post_meta_by_key( $soli_tv_meta_key );

@@ -230,6 +230,18 @@ function soli_tv_register_meta() {
             'show_in_rest'      => array('schema' => array('type' => 'boolean')),
         ));
     }
+
+    // Puts an event on the screen although `onlyConcerts` would leave it off.
+    // Events only: a message is never filtered by type.
+    register_post_meta('soli_event', '_soli_tv_override', array(
+        'single'            => true,
+        'type'              => 'boolean',
+        'default'           => false,
+        'description'       => __('Show this event on the screen even though it is not a concert', 'soli-tv'),
+        'sanitize_callback' => 'rest_sanitize_boolean',
+        'auth_callback'     => 'Soli\TV\soli_tv_can_edit_meta',
+        'show_in_rest'      => array('schema' => array('type' => 'boolean')),
+    ));
 }
 
 /**

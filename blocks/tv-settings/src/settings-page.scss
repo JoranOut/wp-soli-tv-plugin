@@ -1,54 +1,192 @@
 .soli-tv-settings {
-	max-width: 720px;
+	display: grid;
+	gap: 24px;
+	max-width: 1100px;
 
 	h1 {
-		margin-bottom: 16px;
+		margin: 0;
+	}
+
+	.components-notice {
+		margin: 0;
 	}
 
 	&__card {
-		margin-bottom: 24px;
+		container-type: inline-size;
 	}
 
-	&__row {
-		align-items: baseline;
-		border-bottom: 1px solid #f0f0f0;
-		display: flex;
+	&__header {
 		gap: 16px;
-		justify-content: space-between;
-		padding: 8px 0;
 
-		&:last-child {
-			border-bottom: 0;
+		h2 {
+			margin: 0;
 		}
 
-		// The toggle ships its own bottom margin, which doubles up with the row
-		// padding and makes every row look unevenly spaced.
-		.components-base-control {
+		// The only-concerts switch sits in the agenda's header and would
+		// otherwise carry its bottom margin into the header's height.
+		.components-base-control,
+		.components-base-control__field {
 			margin-bottom: 0;
 		}
 	}
 
-	&__meta {
-		color: #757575;
-		flex-shrink: 0;
-		font-size: 12px;
+	// Every row shares the list's columns through subgrid, so dates, notes and
+	// edit links line up down the list whatever the length of a title.
+	&__list {
+		column-gap: 16px;
+		display: grid;
+		grid-template-columns:
+			[thumb] 96px
+			[switch] minmax(0, 1fr)
+			[meta] max-content
+			[note] max-content
+			[edit] max-content;
 	}
 
-	&__edit {
-		flex-shrink: 0;
+	&__row {
+		align-items: center;
+		border-bottom: 1px solid #f0f0f0;
+		display: grid;
+		grid-column: 1 / -1;
+		grid-template-columns: subgrid;
+		padding: 10px 0;
+
+		&:first-child {
+			padding-top: 0;
+		}
+
+		&:last-child {
+			border-bottom: 0;
+			padding-bottom: 0;
+		}
+
+		// The toggle ships its own bottom margin, which doubles up with the row
+		// padding and makes every row look unevenly spaced.
+		.components-base-control,
+		.components-base-control__field {
+			margin-bottom: 0;
+		}
+
+		&.is-off .soli-tv-settings__thumb {
+			filter: grayscale(1);
+			opacity: 0.5;
+		}
+	}
+
+	&__thumb {
+		aspect-ratio: 16 / 9;
+		background: #1a1a2e;
+		border: 0;
+		border-radius: 2px;
+		cursor: zoom-in;
+		grid-column: thumb;
+		overflow: hidden;
+		padding: 0;
+		transition: opacity 120ms ease, filter 120ms ease;
+		width: 96px;
+
+		img {
+			display: block;
+			height: 100%;
+			object-fit: cover;
+			width: 100%;
+		}
+
+		// A text-only message has no picture, so the tile shows its title the
+		// way the screen does: light on ink.
+		&.is-text-only span {
+			-webkit-box-orient: vertical;
+			-webkit-line-clamp: 3;
+			color: #f5efe0;
+			display: -webkit-box;
+			font-size: 9px;
+			line-height: 1.25;
+			overflow: hidden;
+			padding: 6px;
+			text-align: left;
+		}
+
+		&:focus-visible {
+			outline: 2px solid var(--wp-admin-theme-color, #3858e9);
+			outline-offset: 2px;
+		}
+
+		&:disabled {
+			cursor: default;
+		}
+	}
+
+	&__switch {
+		grid-column: switch;
+	}
+
+	&__meta {
+		color: #757575;
 		font-size: 12px;
+		grid-column: meta;
 		white-space: nowrap;
 	}
 
-	// Why a row that is switched on is still not on the screen. Muted rather
-	// than a warning colour: every one of these is a normal state, not a fault.
+	// Why a row that is on still is not on the screen, or why it starts off.
+	// Muted rather than a warning colour: every one of these is a normal state.
 	&__note {
 		background: #f0f0f0;
 		border-radius: 2px;
 		color: #50575e;
-		flex-shrink: 0;
 		font-size: 11px;
+		grid-column: note;
+		justify-self: start;
 		padding: 2px 6px;
 		white-space: nowrap;
+	}
+
+	&__edit {
+		font-size: 12px;
+		grid-column: edit;
+		white-space: nowrap;
+	}
+
+	// Too narrow for five columns: the switch takes the line beside the
+	// picture, and date, note and link wrap onto the next one.
+	@container (max-width: 640px) {
+		&__list {
+			display: block;
+		}
+
+		&__row {
+			column-gap: 8px;
+			display: flex;
+			flex-wrap: wrap;
+			row-gap: 4px;
+		}
+
+		&__switch {
+			flex: 1 1 calc(100% - 104px);
+		}
+
+		&__meta {
+			margin-left: 104px;
+		}
+	}
+}
+
+.soli-tv-settings__preview-modal {
+	width: min(1100px, 92vw);
+}
+
+// The iframe renders /tv/ at full screen size and is scaled into this box.
+.soli-tv-settings__preview {
+	aspect-ratio: 16 / 9;
+	background: #1a1a2e;
+	overflow: hidden;
+	position: relative;
+	width: 100%;
+
+	iframe {
+		border: 0;
+		left: 0;
+		position: absolute;
+		top: 0;
+		transform-origin: 0 0;
 	}
 }

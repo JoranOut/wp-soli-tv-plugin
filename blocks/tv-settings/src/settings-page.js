@@ -2,7 +2,9 @@ import "./settings-page.scss";
 import {
   createRoot,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useCallback,
 } from "@wordpress/element";
@@ -12,12 +14,14 @@ import {
   Card,
   CardBody,
   CardHeader,
+  Modal,
   Notice,
   RangeControl,
   Spinner,
   ToggleControl,
 } from "@wordpress/components";
 import { __, sprintf } from "@wordpress/i18n";
+import defaultBackground from "../assets/img/default_background.jpg";
 
 /**
  * The `Instellingen` overview screen.
@@ -62,6 +66,28 @@ function editUrl(id) {
   return template && id ? template.replace("__ID__", String(id)) : "";
 }
 
+/** `/tv/` showing just this one item, whatever its switch says. */
+function previewUrl(type, id) {
+  const template = globals.previewUrlTemplate;
+
+  return template && id
+    ? template.replace("__TYPE__", type).replace("__ID__", String(id))
+    : "";
+}
+
+/** A small rendition of a post's featured image, from an `_embed` response. */
+function featuredThumb(record) {
+  const media = record?._embedded?.["wp:featuredmedia"]?.[0];
+  const sizes = media?.media_details?.sizes || {};
+
+  return (
+    sizes.medium?.source_url ||
+    sizes.thumbnail?.source_url ||
+    media?.source_url ||
+    ""
+  );
+}
+
 function SettingsPage() {
   const [messages, setMessages] = useState(null);
   const [events, setEvents] = useState([]);
@@ -74,7 +100,7 @@ function SettingsPage() {
       // the page already requires edit_posts anyway.
       path:
         MESSAGES_ROUTE +
-        "?per_page=100&status=publish,draft&orderby=menu_order&order=asc&context=edit",
+        "?per_page=100&status=publish,draft&orderby=menu_order&order=asc&context=edit&_embed=wp:featuredmedia",
     })
       .then(setMessages)
       .catch((e) => {
@@ -144,30 +170,6 @@ function SettingsPage() {
         </Notice>
       )}
 
-      <Card className="soli-tv-settings__card">
-        <CardHeader>
-          <h2>{__("Weergave", "soli-tv")}</h2>
-        </CardHeader>
-        <CardBody>
-          <RangeControl
-            className="soli-tv-setting--delay"
-            label={__("Seconden per slide", "soli-tv")}
-            value={settings.delay}
-            min={5}
-            max={120}
-            onChange={(delay) => saveSettings({ ...settings, delay })}
-          />
-          <ToggleControl
-            className="soli-tv-setting--only-concerts"
-            label={__("Alleen concerten uit de agenda", "soli-tv")}
-            checked={!!settings.onlyConcerts}
-            onChange={(onlyConcerts) =>
-              saveSettings({ ...settings, onlyConcerts })
-            }
-          />
-        </CardBody>
-      </Card>
-
       <SlideList
         title={__("Tv berichten", "soli-tv")}
         items={messages.map(messageToItem)}
@@ -197,8 +199,34 @@ function SettingsPage() {
                 "soli-tv",
               )
         }
+        action={
+          <ToggleControl
+            className="soli-tv-setting--only-concerts"
+            label={__("Alleen concerten uit de agenda", "soli-tv")}
+            checked={!!settings.onlyConcerts}
+            onChange={(onlyConcerts) =>
+              saveSettings({ ...settings, onlyConcerts })
+            }
+          />
+        }
         onError={setError}
       />
+
+      <Card className="soli-tv-settings__card">
+        <CardHeader>
+          <h2>{__("Weergave", "soli-tv")}</h2>
+        </CardHeader>
+        <CardBody>
+          <RangeControl
+            className="soli-tv-setting--delay"
+            label={__("Seconden per slide", "soli-tv")}
+            value={settings.delay}
+            min={5}
+            max={120}
+            onChange={(delay) => saveSettings({ ...settings, delay })}
+          />
+        </CardBody>
+      </Card>
     </div>
   );
 }
@@ -207,22 +235,26 @@ function SettingsPage() {
  * One list of items with a switch each.
  *
  * The switch is optimistic and reverts on failure, because the alternative is a
- * spinner per row for a write that normally takes a moment.
+ * spinner per row for a write that normally takes a moment. What is kept per
+ * row is the written meta, not the switch position: whether a row is on also
+ * depends on `onlyConcerts`, which can change while the page is open.
  */
 function SlideList({ title, items, empty, action, onError }) {
-  const [overrides, setOverrides] = useState({});
+  const [written, setWritten] = useState({});
+  const [previewing, setPreviewing] = useState(null);
 
-  const toggle = (item) => (enabled) => {
+  const toggle = (item, flags) => (on) => {
     const key = item.type + ":" + item.id;
+    const meta = switchMeta(item, on);
 
-    setOverrides((current) => ({ ...current, [key]: enabled }));
+    setWritten((current) => ({ ...current, [key]: { ...flags, ...meta } }));
 
     apiFetch({
       path: `/wp/v2/${item.restBase}/${item.id}`,
       method: "POST",
-      data: { meta: { _soli_tv_disabled: !enabled } },
+      data: { meta: toRestMeta(meta) },
     }).catch((e) => {
-      setOverrides((current) => ({ ...current, [key]: !enabled }));
+      setWritten((current) => ({ ...current, [key]: flags }));
       onError(
         e.message ||
           sprintf(
@@ -236,43 +268,193 @@ function SlideList({ title, items, empty, action, onError }) {
 
   return (
     <Card className="soli-tv-settings__card">
-      <CardHeader>
+      <CardHeader className="soli-tv-settings__header">
         <h2>{title}</h2>
         {action}
       </CardHeader>
       <CardBody>
         {!items.length && <p>{empty}</p>}
 
-        {items.map((item) => {
-          const key = item.type + ":" + item.id;
-          const enabled = key in overrides ? overrides[key] : item.enabled;
+        {!!items.length && (
+          <div className="soli-tv-settings__list">
+            {items.map((item) => {
+              const key = item.type + ":" + item.id;
+              const flags = written[key] || item.flags;
+              const on = isOn(item, flags);
+              const note = on ? item.noteOn : item.noteOff;
+              const label = item.title || __("(zonder titel)", "soli-tv");
 
-          return (
-            <div
-              className="soli-tv-settings__row"
-              data-slide-type={item.type}
-              data-slide-id={item.id}
-              key={key}
-            >
-              <ToggleControl
-                label={item.title || __("(zonder titel)", "soli-tv")}
-                checked={enabled}
-                onChange={toggle(item)}
-              />
-              <span className="soli-tv-settings__meta">{item.detail}</span>
-              {enabled && item.note && (
-                <span className="soli-tv-settings__note">{item.note}</span>
-              )}
-              {item.editUrl && (
-                <a className="soli-tv-settings__edit" href={item.editUrl}>
-                  {__("bewerken", "soli-tv")}
-                </a>
-              )}
-            </div>
-          );
-        })}
+              return (
+                <div
+                  className={
+                    "soli-tv-settings__row" + (on ? "" : " is-off")
+                  }
+                  data-slide-type={item.type}
+                  data-slide-id={item.id}
+                  key={key}
+                >
+                  <Thumbnail
+                    item={item}
+                    label={label}
+                    onOpen={() => setPreviewing(item)}
+                  />
+                  <ToggleControl
+                    className="soli-tv-settings__switch"
+                    label={label}
+                    checked={on}
+                    onChange={toggle(item, flags)}
+                  />
+                  <span className="soli-tv-settings__meta">{item.detail}</span>
+                  {note && (
+                    <span className="soli-tv-settings__note">{note}</span>
+                  )}
+                  {item.editUrl && (
+                    <a className="soli-tv-settings__edit" href={item.editUrl}>
+                      {__("bewerken", "soli-tv")}
+                    </a>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </CardBody>
+
+      {previewing && (
+        <PreviewModal
+          item={previewing}
+          onClose={() => setPreviewing(null)}
+        />
+      )}
     </Card>
+  );
+}
+
+/**
+ * Whether a row is on the screen as far as its switch goes.
+ *
+ * A non-concert while `onlyConcerts` is set starts off; switching it on writes
+ * `_soli_tv_override` rather than clearing a flag, so turning `onlyConcerts`
+ * off later does not leave a trail of forced events behind.
+ */
+function isOn(item, flags) {
+  if (flags.disabled) {
+    return false;
+  }
+
+  return !item.filteredOut || !!flags.override;
+}
+
+function switchMeta(item, on) {
+  if (item.filteredOut) {
+    return on ? { disabled: false, override: true } : { override: false };
+  }
+
+  return { disabled: !on };
+}
+
+function toRestMeta(meta) {
+  const rest = {};
+
+  if ("disabled" in meta) {
+    rest._soli_tv_disabled = meta.disabled;
+  }
+
+  if ("override" in meta) {
+    rest._soli_tv_override = meta.override;
+  }
+
+  return rest;
+}
+
+/** The item's picture, and the button that opens its preview. */
+function Thumbnail({ item, label, onOpen }) {
+  const textOnly = item.layout === "text_only";
+  const src = textOnly ? "" : item.thumb || defaultBackground;
+
+  return (
+    <button
+      type="button"
+      className={
+        "soli-tv-settings__thumb" + (textOnly ? " is-text-only" : "")
+      }
+      onClick={onOpen}
+      disabled={!item.previewUrl}
+      aria-label={sprintf(
+        /* translators: %s: title of the slide. */
+        __("Voorbeeld van %s", "soli-tv"),
+        label,
+      )}
+    >
+      {src ? (
+        <img
+          src={src}
+          alt=""
+          loading="lazy"
+          onError={(event) => {
+            // A deleted or never-synced upload: show what the screen falls back to.
+            if (!event.currentTarget.src.endsWith(defaultBackground)) {
+              event.currentTarget.src = defaultBackground;
+            }
+          }}
+        />
+      ) : (
+        <span aria-hidden="true">{label}</span>
+      )}
+    </button>
+  );
+}
+
+/** The width /tv/ is designed for; the preview renders at it and scales down. */
+const SCREEN_WIDTH = 1920;
+const SCREEN_HEIGHT = 1080;
+
+/**
+ * The real slide, rendered by /tv/ itself in an iframe.
+ *
+ * The slides size everything in `vw` and `vh`, so drawing them into a small box
+ * on this page would lay them out against the admin window instead. An iframe
+ * at screen size, scaled down, is the screen.
+ */
+function PreviewModal({ item, onClose }) {
+  const frameRef = useRef(null);
+  const [scale, setScale] = useState(0);
+
+  useLayoutEffect(() => {
+    const node = frameRef.current;
+
+    if (!node) {
+      return undefined;
+    }
+
+    const observer = new ResizeObserver(([entry]) =>
+      setScale(entry.contentRect.width / SCREEN_WIDTH),
+    );
+
+    observer.observe(node);
+
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <Modal
+      className="soli-tv-settings__preview-modal"
+      title={item.title || __("(zonder titel)", "soli-tv")}
+      onRequestClose={onClose}
+      size="large"
+    >
+      <div className="soli-tv-settings__preview" ref={frameRef}>
+        {scale > 0 && (
+          <iframe
+            title={__("Voorbeeld op het scherm", "soli-tv")}
+            src={item.previewUrl}
+            width={SCREEN_WIDTH}
+            height={SCREEN_HEIGHT}
+            style={{ transform: `scale(${scale})` }}
+          />
+        )}
+      </div>
+    </Modal>
   );
 }
 
@@ -300,19 +482,26 @@ function withEventMeta(events) {
   return (
     apiFetch({
       path:
-        "/wp/v2/soli_event?context=edit&per_page=100&include=" + ids.join(","),
+        "/wp/v2/soli_event?context=edit&per_page=100&_embed=wp:featuredmedia&include=" +
+        ids.join(","),
     })
       .then((records) => {
-        const disabled = {};
+        const byId = {};
 
         records.forEach((record) => {
-          disabled[record.id] = !!record.meta?._soli_tv_disabled;
+          byId[record.id] = record;
         });
 
-        return events.map((event) => ({
-          ...event,
-          disabled_on_tv: !!disabled[Number(event.post_id)],
-        }));
+        return events.map((event) => {
+          const record = byId[Number(event.post_id)];
+
+          return {
+            ...event,
+            disabled_on_tv: !!record?.meta?._soli_tv_disabled,
+            override_on_tv: !!record?.meta?._soli_tv_override,
+            thumb: featuredThumb(record),
+          };
+        });
       })
       // A failure here costs the flags, not the list: showing the events as
       // enabled beats showing no agenda at all.
@@ -330,12 +519,17 @@ function messageToItem(message) {
     type: "message",
     restBase: "soli_tv_message",
     title: message.title?.raw || message.title?.rendered || "",
-    enabled: !message.meta?._soli_tv_disabled,
+    flags: { disabled: !!message.meta?._soli_tv_disabled },
+    filteredOut: false,
     detail: window.length
       ? window.join(" – ")
       : __("altijd zichtbaar", "soli-tv"),
-    note: messageNote(message),
+    noteOn: messageNote(message),
+    noteOff: "",
+    layout: message.meta?._soli_tv_layout || "img_text",
+    thumb: featuredThumb(message),
     editUrl: editUrl(message.id),
+    previewUrl: previewUrl("message", message.id),
   };
 }
 
@@ -387,6 +581,8 @@ function localDay(date) {
 }
 
 function eventToItem(event, index, settings, publicPostIds) {
+  const filteredOut = !!settings?.onlyConcerts && !event.is_concert;
+
   return {
     // The switch writes to the post, so the post id is what identifies the
     // row here too. Several dates of one event therefore share a switch.
@@ -394,9 +590,17 @@ function eventToItem(event, index, settings, publicPostIds) {
     type: "event",
     restBase: "soli_event",
     title: event.post_title || "",
-    enabled: !event.disabled_on_tv,
+    flags: {
+      disabled: !!event.disabled_on_tv,
+      override: !!event.override_on_tv,
+    },
+    filteredOut,
     detail: event.start_date ? formatDate(event.start_date) : "",
-    note: eventNote(event, index, settings, publicPostIds),
+    noteOn: eventNote(event, index, publicPostIds),
+    noteOff: filteredOut ? __("geen concert", "soli-tv") : "",
+    layout: "img_text",
+    thumb: event.thumb || "",
+    previewUrl: previewUrl("event", Number(event.post_id)),
     // The event post, not the date row: the date row has no edit screen and
     // its id would open whatever unrelated post carries that number.
     editUrl: editUrl(Number(event.post_id)),
@@ -410,16 +614,12 @@ function eventToItem(event, index, settings, publicPostIds) {
  * in, so everything past `KIOSK_EVENT_LIMIT` is simply too far ahead yet - the
  * reason this list reaches further in the first place.
  */
-function eventNote(event, index, settings, publicPostIds) {
+function eventNote(event, index, publicPostIds) {
   // The screen shows PUBLIC dates only. This list is read by editors, whose
   // view of the agenda includes options, bookings awaiting approval and
   // private dates, so it says which of those will never reach the screen.
   if (publicPostIds && !publicPostIds.has(Number(event.post_id))) {
     return __("niet openbaar – niet op het scherm", "soli-tv");
-  }
-
-  if (settings?.onlyConcerts && !event.is_concert) {
-    return __("geen concert – niet op het scherm", "soli-tv");
   }
 
   if (index >= KIOSK_EVENT_LIMIT) {
