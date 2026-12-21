@@ -50,6 +50,13 @@ function soli_tv_add_settings_page() {
         'soli-tv-settings',
         'Soli\TV\soli_tv_render_settings_page'
     );
+
+    // The overview lists every message and links to its editor and to a new
+    // one, so the post type's own list and "add new" entries only duplicate
+    // it. With them gone the top-level item opens Instellingen, which WordPress
+    // links to the first remaining submenu entry.
+    remove_submenu_page('edit.php?post_type=soli_tv_message', 'edit.php?post_type=soli_tv_message');
+    remove_submenu_page('edit.php?post_type=soli_tv_message', 'post-new.php?post_type=soli_tv_message');
 }
 
 /**
@@ -147,6 +154,7 @@ function soli_tv_enqueue_settings_page($hook_suffix) {
         // A template rather than a url per row: `wp/v2` carries no edit link,
         // and the post id is the only part that varies.
         'editUrlTemplate'    => admin_url('post.php?action=edit&post=__ID__'),
+        'previewUrlTemplate' => add_query_arg(KIOSK_PREVIEW_ARG, '__TYPE__-__ID__', home_url('/' . KIOSK_PATH . '/')),
         // Both horizons come from PHP so the screen and this list cannot drift
         // apart: one of them is what /tv/ actually queries.
         'eventHorizon'       => SETTINGS_EVENT_HORIZON,

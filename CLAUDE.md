@@ -378,13 +378,55 @@ the legacy theme had.
 
 Capability is `edit_posts`, not `manage_options`: turning a slide off is editorial work.
 
+`soli_tv_add_settings_page()` removes the post type's own `Alle tv berichten` and `Nieuw tv bericht`
+submenu entries. The overview lists every message and has a `Nieuw bericht` button, so those
+entries duplicated it. WordPress links a top-level menu item to its first remaining submenu entry,
+so `Tv berichten` now opens Instellingen. The list at `edit.php?post_type=soli_tv_message` still
+answers by URL, and WordPress sends you there after trashing a message.
+
+The page is three cards: messages, agenda (with the `onlyConcerts` switch in its header) and
+`Weergave` with the delay. Each list is a CSS grid whose rows take the columns through `subgrid`,
+so dates, notes and edit links line up whatever the title length. Below 640px of card width a
+container query turns each row into a wrapping flex line.
+
 | State | Where it lives |
 |-------|----------------|
 | per-item on/off | `_soli_tv_disabled` meta on the message or event post |
+| non-concert shown anyway | `_soli_tv_override` meta on the event post |
 | delay, onlyConcerts, selectedGroups | `soli_tv_settings` option, `register_setting` with `show_in_rest` |
 
 The option's schema sets `additionalProperties: false`, so a stray key the migration picked up out
 of a block attribute is dropped rather than stored forever.
+
+### A non-concert starts off and can be switched on
+
+With `onlyConcerts` set, a non-concert event shows its switch off, with a `geen concert` chip.
+Switching it on writes `_soli_tv_override: true` (and clears `_soli_tv_disabled`); switching it off
+again writes `_soli_tv_override: false`. `soli_tv_kiosk_events()` skips a non-concert only when the
+override is absent. It is a separate flag from `_soli_tv_disabled` so that turning `onlyConcerts`
+off later brings every non-concert back: an event that was only off by default never got a
+`_soli_tv_disabled` written to it.
+
+The settings page keeps the written meta per row, not the switch position: whether a row is on
+depends on `onlyConcerts` too, and that switch sits on the same page.
+
+### Previews
+
+Each row starts with a thumbnail of the featured image (`_embed=wp:featuredmedia` on both REST
+reads), the default background when there is none or the file is missing, and an ink tile with
+the title for a `text_only` message. Clicking it opens a modal with an iframe of
+`/tv/?preview=message-<id>` or `event-<post id>`.
+
+The preview is `/tv/` itself, rendered at 1920×1080 and scaled down with a `transform`. The slides
+size everything in `vw`/`vh`, so drawing them straight into the admin page would lay them out
+against the admin window.
+
+`soli_tv_requested_preview()` honours the argument only for `edit_posts`, because a preview ignores
+the switch, the window and the post status. Anyone else gets the ordinary screen. The preview
+payload is built fresh and never cached. For an event it is the screen's own events with the
+previewed one merged in by date, so the agenda panel reads as it will on the day. `kiosk.js`
+renders only the marked slide and stops polling. An event with no upcoming public date has nothing
+to preview and shows the empty screen.
 
 ### The loop mixes messages into the events
 
@@ -432,7 +474,10 @@ whose switch is on while the screen still will not show it:
 | draft message | queries `post_status = publish` |
 | window not started / passed | compares both bounds against now |
 | event past the horizon | takes the first `KIOSK_EVENT_LIMIT` dates |
-| non-concert while `onlyConcerts` is on | filters those out |
+| event with no public date | shows PUBLIC dates only |
+
+A non-concert under `onlyConcerts` is no longer in this table: its switch starts off instead (see
+above).
 
 Without those markers a switch that is on and a slide that never appears read as
 a broken screen. They are the first thing to look at when someone reports a
@@ -573,6 +618,10 @@ message panel and the settings page.
 `make-pot` scans `build/` as well as `src/`, and that matters: `wp_set_script_translations()`
 looks for `{domain}-{locale}-{md5(script path)}.json`, and the path it hashes is the **built**
 file. A pot generated from `src/` alone produces JSON nobody loads.
+
+`wp i18n make-json` lost its `--purge` option in current WP-CLI, so the script no longer passes
+`--no-purge`; the flag made the command fail. To merge a new pot into the `.po` files, run
+`wp i18n update-po languages/soli-tv.pot languages/` from the plugin folder in the `cli` container.
 
 **Rerun `npm run i18n:build` whenever strings change.** It was skipped through steps 4 and 5, and
 about 50 new strings sat untranslated: an `en_US` admin read a Dutch interface while the

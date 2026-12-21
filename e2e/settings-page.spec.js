@@ -92,6 +92,38 @@ function kioskEventLimit() {
 	return wpEvalJson( 'echo wp_json_encode( Soli\\TV\\KIOSK_EVENT_LIMIT );' );
 }
 
+/** One event post with one future date that is not a concert. */
+function seedRepetition( title ) {
+	return wpEvalJson(
+		'global $wpdb;' +
+			" $post = wp_insert_post( array( 'post_type' => 'soli_event'," +
+			" 'post_status' => 'publish', 'post_title' => '" + MARKER + ' ' + title + "' ) );" +
+			' $wpdb->insert( $wpdb->prefix . "event_dates", array(' +
+			"   'post_id' => $post," +
+			"   'start_date' => gmdate( 'Y-m-d H:i:s', strtotime( '+1 day 19:30' ) )," +
+			"   'end_date' => gmdate( 'Y-m-d H:i:s', strtotime( '+1 day 22:00' ) )," +
+			"   'status' => 'PUBLIC', 'is_concert' => 0 )," +
+			"   array( '%d','%s','%s','%s','%d' ) );" +
+			' echo wp_json_encode( $post );'
+	);
+}
+
+function overrideFlag( id ) {
+	return wpEvalJson(
+		'echo wp_json_encode( (bool) get_post_meta( ' + id + ", '_soli_tv_override', true ) );"
+	);
+}
+
+async function kioskPayload( request, query = '' ) {
+	const response = await request.get( '/tv/' + query );
+
+	return JSON.parse(
+		/<script id="soli-tv-payload"[^>]*>([\s\S]*?)<\/script>/.exec(
+			await response.text()
+		)[ 1 ]
+	);
+}
+
 function disabledFlag( id ) {
 	return wpEvalJson(
 		'echo wp_json_encode( (bool) get_post_meta( ' + id + ", '_soli_tv_disabled', true ) );"
@@ -177,6 +209,115 @@ test.describe( 'the Instellingen screen', () => {
 		// edit_posts, not manage_options: turning a slide off is editorial
 		// work and a committee member should not need to be an administrator.
 		expect( entry.cap ).toBe( 'edit_posts' );
+	} );
+
+	test( 'replaces the post type list and add-new entries', async ( { page } ) => {
+		await page.goto( '/wp-admin/', { waitUntil: 'domcontentloaded' } );
+
+		const menu = page.locator( '#menu-posts-soli_tv_message' );
+
+		// The overview lists every message and links to a new one, so the two
+		// core entries only duplicated it.
+		await expect(
+			menu.locator( '.wp-submenu a[href="edit.php?post_type=soli_tv_message"]' )
+		).toHaveCount( 0 );
+		await expect(
+			menu.locator( '.wp-submenu a[href="post-new.php?post_type=soli_tv_message"]' )
+		).toHaveCount( 0 );
+
+		// WordPress points the top-level item at the first submenu entry left.
+		await expect( menu.locator( 'a.menu-top' ) ).toHaveAttribute(
+			'href',
+			/page=soli-tv-settings/
+		);
+	} );
+
+	test( 'opens a preview of the slide from its picture', async ( { page } ) => {
+		const id = seedMessage( 'preview' );
+		await openSettings( page );
+
+		await row( page, MARKER + ' preview' )
+			.locator( '.soli-tv-settings__thumb' )
+			.click();
+
+		const frame = page.locator( '.soli-tv-settings__preview iframe' );
+		await expect( frame ).toHaveAttribute(
+			'src',
+			new RegExp( 'preview=message-' + id + '(&|$)' )
+		);
+
+		// The iframe is /tv/ itself, showing that one slide.
+		await expect(
+			page
+				.frameLocator( '.soli-tv-settings__preview iframe' )
+				.locator( '.soli-tv-slide__title' )
+		).toContainText( 'preview' );
+	} );
+
+	test( 'previews a message the screen would not show, for editors only', async ( {
+		page,
+		request,
+		browser,
+	} ) => {
+		const id = wpEvalJson(
+			"$id = wp_insert_post( array( 'post_type' => 'soli_tv_message'," +
+				" 'post_status' => 'draft', 'post_title' => '" + MARKER + " stil' ) );" +
+				" update_post_meta( $id, '_soli_tv_disabled', true );" +
+				' echo wp_json_encode( $id );'
+		);
+
+		const preview = await kioskPayload( request, '?preview=message-' + id );
+		expect( preview.preview ).toEqual( { type: 'message', id } );
+		expect( preview.slides.map( ( slide ) => slide.id ) ).toContain( id );
+
+		// A preview ignores the switch, the status and the window, so an
+		// anonymous visitor must get the ordinary screen instead.
+		const anonymous = await browser.newContext( {
+			storageState: { cookies: [], origins: [] },
+		} );
+		const outside = await kioskPayload(
+			anonymous.request,
+			'?preview=message-' + id
+		);
+		await anonymous.close();
+
+		expect( outside.preview ).toBeUndefined();
+		expect( outside.slides.map( ( slide ) => slide.id ) ).not.toContain( id );
+	} );
+
+	test( 'starts a non-concert off and puts it on screen when switched on', async ( {
+		page,
+		request,
+	} ) => {
+		test.skip(
+			! eventsAvailable,
+			'wp-soli-event-plugin is not installed in this environment'
+		);
+
+		wpEval(
+			"update_option( 'soli_tv_settings', array( 'delay' => 20, 'onlyConcerts' => true, 'selectedGroups' => array() ) );"
+		);
+		const id = seedRepetition( 'repetitie' );
+		await openSettings( page );
+
+		const toggle = row( page, MARKER + ' repetitie' ).getByRole( 'checkbox' );
+		await expect( toggle ).not.toBeChecked();
+		await expect(
+			row( page, MARKER + ' repetitie' ).locator( '.soli-tv-settings__note' )
+		).toBeVisible();
+
+		const titles = async () =>
+			( await kioskPayload( request ) ).slides.map( ( slide ) => slide.title );
+		expect( await titles() ).not.toContain( MARKER + ' repetitie' );
+
+		await toggle.click();
+		await expect.poll( () => overrideFlag( id ), { timeout: 15000 } ).toBe( true );
+		expect( disabledFlag( id ) ).toBe( false );
+		expect( await titles() ).toContain( MARKER + ' repetitie' );
+
+		await toggle.click();
+		await expect.poll( () => overrideFlag( id ), { timeout: 15000 } ).toBe( false );
+		expect( await titles() ).not.toContain( MARKER + ' repetitie' );
 	} );
 
 	test( 'lists messages with their window', async ( { page } ) => {

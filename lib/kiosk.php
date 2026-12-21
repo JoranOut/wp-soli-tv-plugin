@@ -51,6 +51,12 @@ const KIOSK_CACHE_TTL = 60;
 
 const KIOSK_CACHE_KEY = 'soli_tv_kiosk_payload';
 
+/**
+ * `/tv/?preview=message-12` or `event-34`: one slide, for the previews on the
+ * Instellingen screen. Editors only; anyone else gets the normal screen.
+ */
+const KIOSK_PREVIEW_ARG = 'preview';
+
 add_action('init', 'Soli\TV\soli_tv_add_kiosk_route', 8);
 add_action('parse_request', 'Soli\TV\soli_tv_mark_kiosk_request');
 add_action('template_redirect', 'Soli\TV\soli_tv_maybe_render_kiosk');
@@ -107,16 +113,40 @@ function soli_tv_maybe_render_kiosk() {
     nocache_headers();
     header('Content-Type: text/html; charset=' . get_bloginfo('charset'));
 
-    echo soli_tv_kiosk_document();
+    $preview = soli_tv_requested_preview();
+
+    echo soli_tv_kiosk_document($preview ? soli_tv_preview_payload($preview[0], $preview[1]) : null);
     exit;
 }
 
-/** The complete document for the screen. */
-function soli_tv_kiosk_document() {
+/**
+ * The preview asked for, as `array( type, post id )`, or null.
+ *
+ * A preview shows a slide regardless of its switch, window or status, so it is
+ * only honoured for someone who may edit posts.
+ */
+function soli_tv_requested_preview() {
+    if (empty($_GET[KIOSK_PREVIEW_ARG]) || !current_user_can('edit_posts')) {
+        return null;
+    }
+
+    $value = sanitize_key(wp_unslash($_GET[KIOSK_PREVIEW_ARG]));
+
+    if (!preg_match('/^(message|event)-(\d+)$/', $value, $match)) {
+        return null;
+    }
+
+    return array($match[1], (int) $match[2]);
+}
+
+/** The complete document for the screen; `$payload` replaces the cached one. */
+function soli_tv_kiosk_document($payload = null) {
     $dir = SOLI_TV__PLUGIN_DIR_PATH . 'blocks/tv-settings/build/';
     $url = SOLI_TV__PLUGIN_DIR_URL . 'blocks/tv-settings/build/';
 
-    $payload = soli_tv_cached_kiosk_payload();
+    if ($payload === null) {
+        $payload = soli_tv_cached_kiosk_payload();
+    }
 
     $asset = file_exists($dir . 'kiosk.asset.php')
         ? include $dir . 'kiosk.asset.php'
@@ -302,24 +332,28 @@ function soli_tv_kiosk_messages() {
             continue;
         }
 
-        $image_id = (int) get_post_thumbnail_id($post->ID);
-
-        $slides[] = array(
-            'id'         => $post->ID,
-            'slide_type' => 'message',
-            'type'       => get_post_meta($post->ID, '_soli_tv_layout', true) ?: 'img_text',
-            'fit'        => get_post_meta($post->ID, '_soli_tv_fit', true) ?: 'cover',
-            'title'      => $post->post_title,
-            'content'    => apply_filters('the_content', $post->post_content),
-            'img'        => $image_id ?: null,
-            'imgUrl'     => $image_id ? wp_get_attachment_image_url($image_id, 'full') : null,
-            'startDate'  => get_post_meta($post->ID, '_soli_tv_start', true),
-            'endDate'    => get_post_meta($post->ID, '_soli_tv_end', true),
-            'link'       => soli_tv_qr_link(get_post_meta($post->ID, '_soli_tv_link', true)),
-        );
+        $slides[] = soli_tv_message_slide($post);
     }
 
     return $slides;
+}
+
+function soli_tv_message_slide($post) {
+    $image_id = (int) get_post_thumbnail_id($post->ID);
+
+    return array(
+        'id'         => $post->ID,
+        'slide_type' => 'message',
+        'type'       => get_post_meta($post->ID, '_soli_tv_layout', true) ?: 'img_text',
+        'fit'        => get_post_meta($post->ID, '_soli_tv_fit', true) ?: 'cover',
+        'title'      => $post->post_title,
+        'content'    => apply_filters('the_content', $post->post_content),
+        'img'        => $image_id ?: null,
+        'imgUrl'     => $image_id ? wp_get_attachment_image_url($image_id, 'full') : null,
+        'startDate'  => get_post_meta($post->ID, '_soli_tv_start', true),
+        'endDate'    => get_post_meta($post->ID, '_soli_tv_end', true),
+        'link'       => soli_tv_qr_link(get_post_meta($post->ID, '_soli_tv_link', true)),
+    );
 }
 
 /** The link as an http(s) URL, or '' for anything else stored before the schema said so. */
@@ -372,6 +406,38 @@ function soli_tv_window_covers_day($start, $end, $day) {
  * event removes all of its dates.
  */
 function soli_tv_kiosk_events($settings) {
+    $slides = array();
+
+    foreach (soli_tv_event_rows() as $row) {
+        if (
+            !empty($settings['onlyConcerts'])
+            && empty($row['is_concert'])
+            && !get_post_meta($row['post_id'], '_soli_tv_override', true)
+        ) {
+            continue;
+        }
+
+        if (get_post_meta($row['post_id'], '_soli_tv_disabled', true)) {
+            continue;
+        }
+
+        $slide = soli_tv_event_slide($row);
+
+        if ($slide) {
+            $slides[] = $slide;
+        }
+    }
+
+    return $slides;
+}
+
+/**
+ * Upcoming PUBLIC date rows of published events, earliest first.
+ *
+ * Without `$post_id` these are the first `KIOSK_EVENT_LIMIT` dates of the whole
+ * agenda; with it, every upcoming date of that one event.
+ */
+function soli_tv_event_rows($post_id = 0) {
     global $wpdb;
 
     $table = $wpdb->prefix . 'event_dates';
@@ -410,7 +476,9 @@ function soli_tv_kiosk_events($settings) {
         return array();
     }
 
-    $rows = $wpdb->get_results($wpdb->prepare(
+    $post_clause = $post_id ? $wpdb->prepare(' AND d.post_id = %d', $post_id) : '';
+
+    return $wpdb->get_results($wpdb->prepare(
         "SELECT d.id, d.post_id, d.start_date, d.end_date, d.rooms, d.is_concert{$location_select}
          FROM {$table} d
          INNER JOIN {$wpdb->posts} p ON p.ID = d.post_id
@@ -418,47 +486,82 @@ function soli_tv_kiosk_events($settings) {
          WHERE p.post_status = 'publish'
            AND d.status = 'PUBLIC'
            AND d.start_date >= %s
+           {$post_clause}
          ORDER BY d.start_date ASC
          LIMIT %d",
         current_time('mysql'),
         KIOSK_EVENT_LIMIT
     ), ARRAY_A);
+}
 
-    $slides = array();
+/** One date row as an event slide, or null when its post is gone. */
+function soli_tv_event_slide($row) {
+    $post = get_post($row['post_id']);
 
-    foreach ($rows as $row) {
-        if (!empty($settings['onlyConcerts']) && empty($row['is_concert'])) {
-            continue;
-        }
-
-        if (get_post_meta($row['post_id'], '_soli_tv_disabled', true)) {
-            continue;
-        }
-
-        $post = get_post($row['post_id']);
-
-        if (!$post) {
-            continue;
-        }
-
-        $image_id = (int) get_post_thumbnail_id($post->ID);
-
-        $slides[] = array(
-            'id'         => (int) $row['id'],
-            'postId'     => (int) $row['post_id'],
-            'slide_type' => 'event',
-            'title'      => $post->post_title,
-            'excerpt'    => $post->post_excerpt,
-            'img'        => $image_id ?: null,
-            'imgUrl'     => $image_id ? wp_get_attachment_image_url($image_id, 'full') : null,
-            'startDate'  => $row['start_date'],
-            'endDate'    => $row['end_date'],
-            'rooms'      => $row['rooms'] ? json_decode($row['rooms'], true) : null,
-            'location'        => isset($row['location_name']) ? $row['location_name'] : '',
-            'locationAddress' => isset($row['location_address']) ? $row['location_address'] : '',
-            'link'       => get_permalink($post),
-        );
+    if (!$post) {
+        return null;
     }
 
-    return $slides;
+    $image_id = (int) get_post_thumbnail_id($post->ID);
+
+    return array(
+        'id'         => (int) $row['id'],
+        'postId'     => (int) $row['post_id'],
+        'slide_type' => 'event',
+        'title'      => $post->post_title,
+        'excerpt'    => $post->post_excerpt,
+        'img'        => $image_id ?: null,
+        'imgUrl'     => $image_id ? wp_get_attachment_image_url($image_id, 'full') : null,
+        'startDate'  => $row['start_date'],
+        'endDate'    => $row['end_date'],
+        'rooms'      => $row['rooms'] ? json_decode($row['rooms'], true) : null,
+        'location'        => isset($row['location_name']) ? $row['location_name'] : '',
+        'locationAddress' => isset($row['location_address']) ? $row['location_address'] : '',
+        'link'       => get_permalink($post),
+    );
+}
+
+/**
+ * The screen's payload with one slide marked as the preview.
+ *
+ * The slide is built whatever its switch, window or status says: the point is
+ * to see it before it goes on. An event slide also shows the agenda panel, so
+ * the previewed event joins the screen's own events in date order and the
+ * panel reads as it would on the day.
+ */
+function soli_tv_preview_payload($type, $post_id) {
+    $payload = soli_tv_kiosk_payload();
+    $events = array_values(array_filter(
+        $payload['slides'],
+        function ($slide) {
+            return $slide['slide_type'] === 'event';
+        }
+    ));
+    $slide = null;
+
+    if ($type === 'message') {
+        $post = get_post($post_id);
+
+        if ($post && $post->post_type === 'soli_tv_message') {
+            $slide = soli_tv_message_slide($post);
+        }
+
+        $payload['slides'] = $slide ? array_merge(array($slide), $events) : $events;
+    } else {
+        $rows = soli_tv_event_rows($post_id);
+        $slide = $rows ? soli_tv_event_slide($rows[0]) : null;
+
+        if ($slide && !in_array($slide['id'], wp_list_pluck($events, 'id'), true)) {
+            $events[] = $slide;
+            usort($events, function ($a, $b) {
+                return strcmp($a['startDate'], $b['startDate']);
+            });
+        }
+
+        $payload['slides'] = $events;
+    }
+
+    $payload['preview'] = $slide ? array('type' => $type, 'id' => $slide['id']) : null;
+
+    return $payload;
 }

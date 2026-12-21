@@ -1,6 +1,7 @@
 import './kiosk.scss';
 import { createRoot, useState, useEffect } from '@wordpress/element';
 import SlideShow from './slides/slide-show';
+import SingleSlide from './slides/single-slide';
 import { SlidesContext } from './providers/slides-context';
 
 /**
@@ -31,7 +32,14 @@ function readPayload() {
 function Kiosk( { initial } ) {
 	const [ payload, setPayload ] = useState( initial );
 
+	const preview = initial.preview;
+
 	useEffect( () => {
+		// A preview is a still of one slide, not a screen to keep up to date.
+		if ( initial.preview !== undefined ) {
+			return undefined;
+		}
+
 		const timer = setInterval( () => {
 			// Same URL as the page. The document carries the payload, so the
 			// refresh re-reads the route rather than calling an endpoint - one
@@ -75,6 +83,30 @@ function Kiosk( { initial } ) {
 		getEnabledEvents: () =>
 			slides.filter( ( slide ) => slide.slide_type === 'event' ),
 	};
+
+	if ( preview !== undefined ) {
+		const slide = preview
+			? slides.find(
+					( candidate ) =>
+						candidate.slide_type === preview.type &&
+						candidate.id === preview.id
+			  )
+			: null;
+
+		return (
+			<SlidesContext.Provider value={ context }>
+				<div className="soli-tv-slide-show">
+					{ slide ? (
+						<SingleSlide slide={ slide } isActive />
+					) : (
+						<div className="soli-tv-kiosk__empty">
+							<div className="soli-tv-kiosk__notes">♪ ♫ ♬</div>
+						</div>
+					) }
+				</div>
+			</SlidesContext.Provider>
+		);
+	}
 
 	if ( ! slides.length ) {
 		return (
